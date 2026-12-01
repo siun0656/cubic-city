@@ -555,9 +555,9 @@ async function readJsonFile(input) {
   const f = input.files[0]; if (!f) throw new Error("파일을 먼저 고르세요.");
   return JSON.parse(await f.text());
 }
-async function commitInChunks(ops) {   // ops: [ref, data]
+async function commitInChunks(ops, merge = false) {   // ops: [ref, data] · merge: 기존 필드(문항 그림 등)를 지우지 않음
   for (let i = 0; i < ops.length; i += 400) {
-    const b = writeBatch(db); ops.slice(i, i + 400).forEach(([r, d]) => b.set(r, d)); await b.commit();
+    const b = writeBatch(db); ops.slice(i, i + 400).forEach(([r, d]) => merge ? b.set(r, d, { merge: true }) : b.set(r, d)); await b.commit();
   }
 }
 $("#btnUp05").onclick = async () => {
@@ -565,12 +565,12 @@ $("#btnUp05").onclick = async () => {
     const j = await readJsonFile($("#f05"));
     if (!["M52-U5", "M52-U6"].includes(j?.meta?.unitId) || !Array.isArray(j.questions)) throw new Error("05_question_bank.json 형식이 아닙니다.");
     if (JSON.stringify(j).includes('"correctAnswer"')) throw new Error("정답이 들어 있는 파일입니다. 05 파일을 고르세요.");
-    const ops = j.questions.map(q => [doc(db, "questions", q.questionId), { ...q, uploadedAt: serverTimestamp() }]);
+    const ops = j.questions.map(q => [doc(db, "questions", q.questionId), { ...q, uploadedAt: serverTimestamp() }, true]);
     for (const [L, v] of Object.entries(j.meta.lessons || {})) {
       ops.push([doc(db, "lessons", L), { lessonId: L, unit: v.unit || j.meta.unitId, title: v.title, textbookPages: v.textbookPages, workbookPages: v.workbookPages,
         questionIds: j.questions.filter(q => q.lesson === L).map(q => q.questionId), published: L === "L04", uploadedAt: serverTimestamp() }]);
     }
-    await commitInChunks(ops);
+    await commitInChunks(ops.filter(o => o[2]).map(o => [o[0], o[1]]), true); await commitInChunks(ops.filter(o => !o[2]));
     // 파일에서 빠진 문항(예: 교과서 문항)은 문항·정답 키를 함께 지운다
     const keep = new Set(j.questions.map(q => q.questionId));
     const gone = (await getDocs(collection(db, "questions"))).docs.map(d => d.id).filter(id => !keep.has(id));
@@ -615,7 +615,9 @@ async function refreshDataStatus() {
       const ap = k.filter(d => d.data().answerKeyStatus === "approved").length, im = q.filter(d => d.data().imageData).length;
       return q.length ? `<br>${u}단원: 문항 <b>${q.length}</b> · 정답 키 ${k.length} (승인 <b>${ap}</b>) · 그림 ${im}장` : `<br>${u}단원: 아직 올리지 않음`; };
     $("#dataStatus").innerHTML = `문항 <b>${qs.size}</b>개 · 차시 <b>${ls.size}</b>개 · 정답 키 <b>${ks.size}</b>개 (승인 <b>${approved}</b> / 검토 대기 ${ks.size - approved}) · 문항 그림 <b>${imgs}</b>장` + by(5) + by(6) +
-      (qs.size && ks.size >= qs.size ? ` <span class="ok">✓ 문항·정답 모두 있음</span>` : "");
+      (qs.size && ks.size >= qs.size ? ` <span class="ok">✓ 문항·정답 모두 있음</span>` : "") +
+      (() => { const miss = qs.docs.filter(d => d.data().questionImage && !d.data().imageData).map(d => d.id.replace(/^M52U(\d)-WB0?/, "$1단원 ").replace("-", "쪽 ") + "번");
+        return miss.length ? `<br><span class="bad">⚠ 그림이 빠진 문항 ${miss.length}개: ${miss.join(", ")} → '3. 문항 그림 올리기'로 그림을 다시 올려 주세요.</span>` : (qs.size ? `<br><span class="ok">✓ 모든 문항에 그림이 있어요</span>` : ""); })();
   } catch (e) { $("#dataStatus").textContent = "확인 실패: " + e.code; }
 }
 $("#btnRefreshData").onclick = refreshDataStatus;
@@ -653,10 +655,116 @@ const KEYWORDS = {   // 서술형: 핵심어가 있으면 '정답 후보'로만 
 const DRAWING_RULES = new Set(["edge_set_with_style", "net_fold_check", "net_fold_check_distinct"]);
 function gStrip(s, word) { const t = gBase(s); return t.startsWith(word) ? t.slice(word.length) : t; }
 
-// 반환: { verdict: "correct"|"wrong"|"review"|"blank", reason }
+// ── 점 잇기 그림(겨냥도·전개도) 채점 ─────────────────────────
+// 선 기록: "a1,b1,a2,b2,s|..."  (s=실선, d=점선). iso: 삼각 모눈 (a,b)-(a+1,b)/(a,b+1)/(a+1,b+1), sq: 모눈 (x,y)-(x±1,y)/(x,y±1)
+function gUnits(lines, grid) {
+  const out = new Map();
+  for (const seg of String(lines || "").split("|").filter(Boolean)) {
+    const [a1, b1, a2, b2, st] = seg.split(","); let p = [+a1, +b1], q = [+a2, +b2];
+    const da = q[0] - p[0], db = q[1] - p[1];
+    const ok = grid === "iso" ? (da === 0 || db === 0 || da === db) : (da === 0 || db === 0);
+    if (!ok || (da === 0 && db === 0)) continue;
+    const n = Math.max(Math.abs(da), Math.abs(db)), sa = Math.sign(da), sb = Math.sign(db);
+    for (let i = 0; i < n; i++) {
+      let u = [p[0] + sa * i, p[1] + sb * i], v = [p[0] + sa * (i + 1), p[1] + sb * (i + 1)];
+      if (u[0] > v[0] || (u[0] === v[0] && u[1] > v[1])) [u, v] = [v, u];
+      out.set(u.concat(v).join(","), st === "d" ? "d" : "s");
+    }
+  }
+  return out;   // key "a,b,a,b" → "s"|"d"
+}
+function gSegSetCompare(student, answer) {   // answer: { grid, units: "...", given?: "..." }
+  const st = gUnits(student?.lines, answer.grid), ex = gUnits(answer.units, answer.grid), gv = gUnits(answer.given || "", answer.grid);
+  for (const k of gv.keys()) if (st.has(k) && !ex.has(k)) st.delete(k);   // 주어진 선을 다시 그린 것은 무시
+  let miss = 0, extra = 0, style = 0;
+  for (const [k, s] of ex) { if (!st.has(k)) miss++; else if (st.get(k) !== s) style++; }
+  for (const k of st.keys()) if (!ex.has(k)) extra++;
+  if (!miss && !extra && !style) return { verdict: "correct", reason: "선과 선 종류 모두 일치" };
+  const r = [miss && "빠진 선이 있어요", extra && "필요 없는 선이 있어요", style && "실선·점선이 틀린 선이 있어요"].filter(Boolean).join(", ");
+  return { verdict: "wrong", reason: r };
+}
+// 전개도: 선으로 나뉜 면을 찾아 실제로 접어 상자가 되는지 확인
+function gNetAnalyze(lines) {
+  const U = gUnits(lines, "sq"); if (!U.size) return { err: "선이 없어요" };
+  const H = new Map(), V = new Map(); let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const [k, s] of U) { const [a, b, c, d] = k.split(",").map(Number);
+    if (b === d) H.set(a + "," + b, s); else V.set(a + "," + b, s);
+    x0 = Math.min(x0, a, c); y0 = Math.min(y0, b, d); x1 = Math.max(x1, a, c); y1 = Math.max(y1, b, d); }
+  const inR = (x, y) => x >= x0 - 1 && x <= x1 && y >= y0 - 1 && y <= y1;
+  const nb = (x, y) => [[x + 1, y, V.has((x + 1) + "," + y)], [x - 1, y, V.has(x + "," + y)], [x, y + 1, H.has(x + "," + (y + 1))], [x, y - 1, H.has(x + "," + y)]];
+  const region = new Map(); const outside = "O"; const st = [[x0 - 1, y0 - 1]]; region.set((x0 - 1) + "," + (y0 - 1), outside);
+  while (st.length) { const [x, y] = st.pop(); for (const [nx, ny, blk] of nb(x, y)) { const k = nx + "," + ny; if (!blk && inR(nx, ny) && !region.has(k)) { region.set(k, outside); st.push([nx, ny]); } } }
+  const faces = [];
+  for (let y = y0 - 1; y <= y1; y++) for (let x = x0 - 1; x <= x1; x++) { const k = x + "," + y; if (region.has(k)) continue;
+    const id = faces.length, cells = [[x, y]]; region.set(k, id); const q = [[x, y]];
+    while (q.length) { const [cx, cy] = q.pop(); for (const [nx, ny, blk] of nb(cx, cy)) { const kk = nx + "," + ny; if (!blk && inR(nx, ny) && !region.has(kk)) { region.set(kk, id); cells.push([nx, ny]); q.push([nx, ny]); } } }
+    const fx0 = Math.min(...cells.map(c => c[0])), fy0 = Math.min(...cells.map(c => c[1])), fx1 = Math.max(...cells.map(c => c[0])) + 1, fy1 = Math.max(...cells.map(c => c[1])) + 1;
+    faces.push({ id, x0: fx0, y0: fy0, x1: fx1, y1: fy1, n: cells.length, cells }); }
+  if (!faces.length) return { err: "선으로 닫힌 모양을 만들어야 해요" };
+  for (const f of faces) if (f.n !== (f.x1 - f.x0) * (f.y1 - f.y0)) return { err: "직사각형이 아닌 면이 있어요" };
+  const reg = (x, y) => region.get(x + "," + y);
+  // 각 선이 무엇과 무엇 사이인지
+  let extra = 0, badStyle = 0; const hinges = [];
+  const pairLen = new Map();
+  for (const [k, s] of H) { const [x, y] = k.split(",").map(Number); const A = reg(x, y - 1), B = reg(x, y);
+    if (A === B) { extra++; continue; } if (A !== outside && B !== outside) { const pk = [A, B].sort().join("-"); pairLen.set(pk, [...(pairLen.get(pk) || []), { k, s, o: "h", c: y }]); } else if (s !== "s") badStyle++; }
+  for (const [k, s] of V) { const [x, y] = k.split(",").map(Number); const A = reg(x - 1, y), B = reg(x, y);
+    if (A === B) { extra++; continue; } if (A !== outside && B !== outside) { const pk = [A, B].sort().join("-"); pairLen.set(pk, [...(pairLen.get(pk) || []), { k, s, o: "v", c: x }]); } else if (s !== "s") badStyle++; }
+  for (const [pk, us] of pairLen) { const [a, b] = pk.split("-").map(Number), A = faces[a], B = faces[b], o = us[0].o, c = us[0].c;
+    const lenA = o === "v" ? A.y1 - A.y0 : A.x1 - A.x0, lenB = o === "v" ? B.y1 - B.y0 : B.x1 - B.x0;
+    const full = us.length === lenA && us.length === lenB;
+    if (full) { hinges.push({ a, b, o, c }); badStyle += us.filter(u => u.s !== "d").length; } else badStyle += us.filter(u => u.s !== "s").length; }
+  return { faces, hinges, extra, badStyle };
+}
+function gNetFold(net) {
+  const { faces, hinges } = net; const add = (p, q) => p.map((v, i) => v + q[i]), mul = (p, k) => p.map(v => v * k);
+  const T = { 0: { O: [0, 0, 0], U: [1, 0, 0], V: [0, 1, 0], N: [0, 0, 1] } }; const q = [0];
+  while (q.length) { const p = q.shift(); const P = T[p];
+    for (const h of hinges) { const ch = h.a === p ? h.b : h.b === p ? h.a : null; if (ch === null || T[ch]) continue; const C = faces[ch];
+      if (h.o === "v") { const sx = C.x0 >= h.c ? 1 : -1, U2 = mul(P.N, sx);
+        T[ch] = { U: U2, V: P.V, O: add(add(P.O, mul(P.U, h.c)), mul(U2, -h.c)), N: mul(P.U, -sx) };
+      } else { const sy = C.y0 >= h.c ? 1 : -1, V2 = mul(P.N, sy);
+        T[ch] = { U: P.U, V: V2, O: add(add(P.O, mul(P.V, h.c)), mul(V2, -h.c)), N: mul(P.V, -sy) }; }
+      q.push(ch); } }
+  if (Object.keys(T).length !== faces.length) return null;
+  return faces.map(f => { const M = T[f.id], m = (x, y) => add(add(M.O, mul(M.U, x)), mul(M.V, y));
+    const a = m(f.x0, f.y0), b = m(f.x1, f.y1); return { lo: a.map((v, i) => Math.min(v, b[i])), hi: a.map((v, i) => Math.max(v, b[i])), N: M.N }; });
+}
+function gNetCheck(student, answer) {
+  if (student && student.drawingId) return { verdict: "review", reason: "손그림 – 선생님 확인" };
+  const net = gNetAnalyze(student?.lines); if (net.err) return { verdict: "wrong", reason: net.err };
+  if (net.faces.length !== 6) return { verdict: "wrong", reason: `면이 ${net.faces.length}개예요(6개여야 해요)` };
+  const F = gNetFold(net); if (!F) return { verdict: "wrong", reason: "접는 선으로 이어지지 않은 면이 있어요" };
+  const lo = [0, 1, 2].map(i => Math.min(...F.map(f => f.lo[i]))), hi = [0, 1, 2].map(i => Math.max(...F.map(f => f.hi[i])));
+  const dims = hi.map((v, i) => v - lo[i]).sort((a, b) => a - b), want = answer.box.slice().sort((a, b) => a - b);
+  const planes = new Set(); let ok = dims.join() === want.join();
+  for (const f of F) { const ax = [0, 1, 2].find(i => f.lo[i] === f.hi[i]);
+    if (ax === undefined || (f.lo[ax] !== lo[ax] && f.lo[ax] !== hi[ax])) { ok = false; break; }
+    const side = f.lo[ax] === lo[ax] ? 0 : 1; planes.add(ax + ":" + side);
+    for (const i of [0, 1, 2]) if (i !== ax && (f.lo[i] !== lo[i] || f.hi[i] !== hi[i])) ok = false;
+    if (f.N[ax] !== (side === 0 ? 1 : -1)) ok = false; }
+  if (!ok || planes.size !== 6) return { verdict: "wrong", reason: "접으면 상자가 되지 않아요(면이 겹치거나 크기가 맞지 않아요)" };
+  if (net.extra) return { verdict: "wrong", reason: "필요 없는 선이 있어요" };
+  if (net.badStyle) return { verdict: "wrong", reason: "자르는 선은 실선, 접는 선은 점선으로 그려야 해요" };
+  return { verdict: "correct", reason: "접으면 상자가 돼요" };
+}
+function gNetShapeKey(lines) {
+  const net = gNetAnalyze(lines); if (net.err) return null;
+  const cells = net.faces.flatMap(f => f.cells); const forms = [];
+  for (let t = 0; t < 8; t++) { let c = cells.map(([x, y]) => { let p = [x, y]; for (let r = 0; r < t % 4; r++) p = [-p[1], p[0]]; if (t >= 4) p = [-p[0], p[1]]; return p; });
+    const mx = Math.min(...c.map(p => p[0])), my = Math.min(...c.map(p => p[1])); forms.push(c.map(p => (p[0] - mx) + "," + (p[1] - my)).sort().join(";")); }
+  return forms.sort()[0];
+}
+
+// 이름 앞에 붙일 말(면·점·선분)이 없으면 오답
+const NEED_WORD = { face_by_vertex_cycle: "면", point_name: "점", segment_unordered: "선분" };
+// 반환: { verdict: "correct"|"wrong"|"review"|"blank", reason, fb? }
 function gradePart(rule, student, answer, accepted = [], keyId = "") {
   const empty = student == null || (typeof student === "string" && student.trim() === "") || (Array.isArray(student) && student.length === 0);
   if (empty && !(Array.isArray(answer) && answer.length === 0)) return { verdict: "blank", reason: "무응답" };
+  if (NEED_WORD[rule] && typeof student === "string" && !gBase(student).startsWith(NEED_WORD[rule]))
+    return { verdict: "wrong", reason: `'${NEED_WORD[rule]}'을(를) 앞에 쓰지 않음`, fb: `'${NEED_WORD[rule]}'을(를) 앞에 꼭 붙여 써야 해요. 예) ${NEED_WORD[rule]} ${rule === "face_by_vertex_cycle" ? "ㄱㄴㄷㄹ" : rule === "point_name" ? "ㄱ" : "ㄱㄴ"}` };
+  if (student && typeof student === "object" && !Array.isArray(student) && "lines" in student && !student.lines) return { verdict: "blank", reason: "무응답" };
   switch (rule) {
     case "normalized_text": {
       const c = [answer, ...accepted].map(gNormText);
@@ -699,8 +807,16 @@ function gradePart(rule, student, answer, accepted = [], keyId = "") {
       const hit = (KEYWORDS[keyId] || []).some(g => g.every(w => t.includes(w)));
       return { verdict: "review", reason: hit ? "핵심어 있음(정답 후보)" : "핵심어 없음" };
     }
-    case "edge_set_with_style": case "net_fold_check": case "net_fold_check_distinct":
-      return { verdict: "review", reason: "그림 – 선생님 확인" };
+    case "edge_set_with_style":
+      if (student?.drawingId) return { verdict: "review", reason: "손그림 – 선생님 확인" };
+      return gSegSetCompare(student, answer);
+    case "net_fold_check":
+      return gNetCheck(student, answer);
+    case "net_fold_check_distinct": {
+      const r = gNetCheck(student, answer); if (r.verdict !== "correct") return r;
+      const k1 = gNetShapeKey(student?.lines), k0 = answer.otherLines ? gNetShapeKey(answer.otherLines) : null;
+      return k0 && k1 === k0 ? { verdict: "wrong", reason: "1번과 같은 모양(돌리거나 뒤집으면 같음)", fb: "1번 전개도와 돌리거나 뒤집으면 같은 모양이에요. 다른 모양으로 그려 봐요." } : r;
+    }
     case "face_set": {
       const k = (arr) => [...new Set(arr.map(gFaceKey))].sort().join("|");
       return k(student) === k(answer) ? { verdict: "correct", reason: "집합 일치" } : { verdict: "wrong", reason: "집합 불일치" };
@@ -769,6 +885,7 @@ function gradeQuestion(key, rawAnswers) {
     const pts = key.partScores?.[pid] ?? 1; maxScore += pts;
     if (rule === "none") continue;
     let corr = ans.correctAnswer[pid];
+    if (rule === "net_fold_check_distinct") corr = { ...corr, otherLines: rawAnswers?.[corr?.mustDifferFrom]?.lines || "" };
     if (rule === "mean_of_parts") { const vs = (corr?.meanOf || []).map(k => gNormNumber(rawAnswers?.[k] ?? "")); corr = { mean: vs.length && !vs.some(v => v === null) ? vs.reduce((a, b) => a + b, 0) / vs.length : null }; }
     const r = gradePart(rule, rawAnswers?.[pid], corr, (ans.acceptedAnswers || {})[pid] || [], key.questionId + ":" + pid);
     const p = { verdict: r.verdict, rule, reason: r.reason, score: 0, maxScore: pts };
@@ -778,7 +895,7 @@ function gradeQuestion(key, rawAnswers) {
       anyWrong = true;
       const tag = guessTag(key.questionId, pid, rawAnswers?.[pid], ans.correctAnswer[pid]) || (key.misconceptionTags || [])[0] || null;
       p.misconceptionTag = tag;
-      p.feedback = r.verdict === "blank" ? "빈칸이에요. 끝까지 생각해서 써 봐요." : (fbByTag[tag] || "다시 한번 생각해 봐요.");
+      p.feedback = r.verdict === "blank" ? "빈칸이에요. 끝까지 생각해서 써 봐요." : r.fb || (DRAWING_RULES.has(rule) ? `${r.reason}. ` + (fbByTag[tag] || "") : (fbByTag[tag] || "다시 한번 생각해 봐요."));
     }
     parts[pid] = p;
   }
@@ -1161,7 +1278,7 @@ async function renderNoteList() {
     return `<button class="nt-item ${n.id === ntSel ? "on" : ""}" data-nt="${n.id}"><span class="n">${stuNo(n.studentId)}번</span><span class="grow">${esc(qShort(n.questionId))}<br><span class="muted">틀림 ${wrong}번${n.helpNeeded && n.status !== "resolved" ? " · <b class='bad'>도움 필요</b>" : ""}${n.teacherFeedback ? " · 💬" : ""}</span></span><span class="${c}">${lb}</span></button>`; }).join("");
   $("#ntList").querySelectorAll("[data-nt]").forEach(b => b.onclick = () => { ntSel = b.dataset.nt; renderNoteList(); renderNoteDetail(ntSel); });
 }
-function fmtA(v) { if (Array.isArray(v)) return v.length ? v.join(", ") : "(고르지 않음)"; if (v && typeof v === "object") return v.drawingId ? "(그림)" : JSON.stringify(v); return v === undefined || v === "" ? "(빈칸)" : String(v); }
+function fmtA(v) { if (Array.isArray(v)) return v.length ? v.join(", ") : "(고르지 않음)"; if (v && typeof v === "object") return v.drawingId ? "(그림)" : v.lines !== undefined ? "(점 잇기 그림)" : JSON.stringify(v); return v === undefined || v === "" ? "(빈칸)" : String(v); }
 async function renderNoteDetail(id, quiet) {
   const n = ntNotes.find(x => x.id === id); if (!n) { $("#ntDetail").innerHTML = "노트를 찾을 수 없어요."; return; }
   if (quiet && document.activeElement && document.activeElement.id === "ntText") return;   // 입력 중에는 다시 그리지 않음
