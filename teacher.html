@@ -174,7 +174,7 @@
         <button id="btnCreateAsg">과제 만들고 열기</button>
       </div>
       <p class="muted">차시를 고르고 과제를 열면 학생 홈의 '오늘의 과제'와 MATH WORKBOOK에 바로 나타납니다(가장 최근에 연 과제 하나). 수업이 끝나면 '마감'을 누르세요.<br>
-      채점 규칙: 한 문제 3번까지 · 1번 틀리면 바로 다시 · 2번 틀리면 오답노트 제출 후 마지막 도전 · 면 이름은 둘레 순서면 정답.</p>
+      채점 규칙: 1번 틀리면 바로 다시 · 2번 틀리면 오답노트 제출 → 그 뒤로는 맞힐 때까지 계속 도전 · 면 이름은 둘레 순서면 정답.</p>
     </div>
     <div class="card">
       <h2>과제 목록</h2>
@@ -282,9 +282,9 @@ const STUDENT_URL = new URL("./", location.href).href;           // 같은 폴�
 const EMAIL_DOMAIN = "mathdata-e79ba.firebaseapp.com";
 const APPROVED_L04 = ["M52U5-WB074-01","M52U5-WB074-02","M52U5-WB075-03","M52U5-WB075-04","M52U5-WB075-05","M52U5-WB075-06"];
 const GRADING_POLICY = {
-  maxAttempts: 3,
+  maxAttempts: 0,                                  // 0 = 횟수 제한 없음(오답노트를 낸 뒤 맞힐 때까지 계속 도전, 2026-12-02 교사 결정)
   requireNoteBeforeRetry: true,
-  noteRequiredAfterWrong: 2,                       // 2번 틀리면 오답노트 제출 후 마지막 도전(2026-11-27 교사 결정)
+  noteRequiredAfterWrong: 2,                       // 2번 틀리면 오답노트 제출 후 다시 도전(2026-11-27 교사 결정)
   faceNameRule: "cycle-any-start-any-direction",   // 둘레 순서면 시작점·방향 무관 정답, 순서가 섞이면 교사 확인
   multiSelectPartialCredit: 0,
   typoPolicy: "wrong",
@@ -1040,7 +1040,8 @@ async function gradeSubmission(id) {
   const prevSnap = await getDocs(query(collection(db, "classes", cls.id, "submissions"), where("studentId", "==", sub.studentId), where("questionId", "==", sub.questionId)));
   const prev = prevSnap.docs.filter(d => d.id !== id).map(d => d.data()).filter(d => ["graded", "pending_review"].includes(d.status));
   if (prev.some(p => p.allCorrect)) return reject("already_correct", "이미 맞힌 문제예요.");
-  if (prev.length >= policy.maxAttempts) return reject("max_attempts", `한 문제는 ${policy.maxAttempts}번까지 풀 수 있어요.`);
+  const maxA = GRADING_POLICY.maxAttempts;   // 지금 규칙을 따름(예전에 만든 과제의 3번 제한도 풀림). 0이면 제한 없음
+  if (maxA > 0 && prev.length >= maxA) return reject("max_attempts", `한 문제는 ${maxA}번까지 풀 수 있어요.`);
   const noteRef = doc(db, "classes", cls.id, "wrongNotes", `${sub.studentId}_${sub.questionId}`);
   const noteSnap = await getDoc(noteRef);
   const noteAfter = policy.noteRequiredAfterWrong ?? 1;   // 이 횟수만큼 틀린 뒤의 도전에는 오답노트 제출이 필요
@@ -1076,8 +1077,9 @@ async function gradeSubmission(id) {
     b.update(noteRef, {
       attemptHistory: arrayUnion(hist), "retry.count": attemptNo - 1, "retry.lastResult": g.allCorrect ? "correct" : g.needsReview ? "review" : "wrong",
       ...(g.allCorrect ? { status: "resolved", "retry.resolvedAt": Timestamp.now(), helpNeeded: false } : {}),
-      ...(g.anyWrong ? { status: "writing", helpNeeded: attemptNo >= 3 || (attemptNo >= 2), ...(tags.length ? { autoMisconceptionTags: arrayUnion(...tags) } : {}) } : {}),
-      updatedAt: serverTimestamp()
+      // 오답노트를 이미 냈으면(제출됨) 다시 틀려도 노트를 또 쓰게 하지 않음 → 맞힐 때까지 계속 도전
+      ...(g.anyWrong ? { ...(["submitted", "revisit_requested"].includes(noteSnap.data().status) ? {} : { status: "writing" }), helpNeeded: attemptNo >= 2, ...(tags.length ? { autoMisconceptionTags: arrayUnion(...tags) } : {}) } : {}),
+      ...(g.anyWrong && noteSnap.data().status === "submitted" ? {} : { updatedAt: serverTimestamp() })
     });
   } else if (g.anyWrong) {
     b.set(noteRef, {

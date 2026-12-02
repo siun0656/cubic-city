@@ -411,7 +411,7 @@ function qState(qid) {
   const mine = subs.filter(s => s.questionId === qid && (!asg || s.assignmentId === asg.id)).sort((a, b) => msOf(a.submittedAt) - msOf(b.submittedAt));
   const done = mine.filter(s => ["graded", "pending_review"].includes(s.status));
   const pending = mine.find(s => ["submitted", "grading"].includes(s.status)) || null;
-  const max = asg?.policy?.maxAttempts || 3;
+  const max = Infinity;   // 오답노트를 낸 뒤에는 맞힐 때까지 계속 도전(횟수 제한 없음)
   const noteAfter = asg?.policy?.noteRequiredAfterWrong ?? 2;   // 이 횟수만큼 틀리면 오답노트를 내야 다음 도전
   const note = notes[qid] || null;
   const st = { mine, done, pending, max, note, noteAfter, attempts: done.length, last: mine[mine.length - 1] || null,
@@ -422,7 +422,7 @@ function qState(qid) {
   else if (st.attempts === 0) Object.assign(st, { label: "풀어 보기", cls: "b-new", action: "solve" });
   else if (st.attempts >= max) Object.assign(st, { label: "기회를 다 썼어요", cls: "b-bad", action: "result" });
   else if (st.attempts >= noteAfter && (!note || !["submitted", "resolved"].includes(note.status))) Object.assign(st, { label: "오답노트를 먼저 써요", cls: "b-bad", action: "note" });
-  else Object.assign(st, { label: `다시 도전 (${st.attempts}/${max})`, cls: "b-bad", action: "solve" });
+  else Object.assign(st, { label: `다시 도전 (${st.attempts}번 틀림)`, cls: "b-bad", action: "solve" });
   return st;
 }
 
@@ -449,7 +449,7 @@ function renderWb() {
   if (!asg) { $("#wbBody").innerHTML = `<div class="pc">열린 과제가 없어요.</div>`; return; }
   const byPage = {};
   (asg.questionIds || []).forEach(id => { const q = questions[id]; const k = q ? (q.workbookPage ? `수학익힘 ${q.workbookPage}쪽` : `교과서 ${q.textbookPage}쪽`) : "문제"; (byPage[k] = byPage[k] || []).push(id); });
-  $("#wbBody").innerHTML = `<div class="today" style="margin-bottom:6px"><div class="t">${esc(asg.title)}</div><div class="s">① 문제를 모두 풀어요(답은 저절로 저장돼요) → ② 아래 <b>채점하기</b>를 눌러요 → ③ 틀린 문제만 다시 풀고 또 채점해요. 2번 틀린 문제는 오답노트를 쓴 뒤 마지막으로 한 번 더 도전해요.</div></div>` +
+  $("#wbBody").innerHTML = `<div class="today" style="margin-bottom:6px"><div class="t">${esc(asg.title)}</div><div class="s">① 문제를 모두 풀어요(답은 저절로 저장돼요) → ② 아래 <b>채점하기</b>를 눌러요 → ③ 틀린 문제만 다시 풀고 또 채점해요. 2번 틀린 문제는 오답노트를 쓰면, 그다음부터는 맞힐 때까지 계속 도전할 수 있어요.</div></div>` +
     Object.entries(byPage).map(([k, ids]) => `<div class="sec">${k}</div><div class="qgrid">${ids.map(id => {
       const q = questions[id], s = qState(id);
       if (s.action === "solve" && hasDraft(id)) Object.assign(s, { label: "답 씀 ✓ 채점 전", cls: "b-draft" });
@@ -477,7 +477,7 @@ function openQ(qid) {
   }
   cur = { qid, ans: JSON.parse(JSON.stringify(init || {})), startedAt: d?.startedAt || Date.now() };
   view = { page: "q", qid }; page("pQ");
-  $("#qTitle").textContent = `${qLabel(q)}${s.attempts ? ` · 다시 도전 ${s.attempts + 1}/${s.max}` : ""}`;
+  $("#qTitle").textContent = `${qLabel(q)}${s.attempts ? ` · ${s.attempts + 1}번째 도전` : ""}`;
   $("#qText").textContent = q.questionText;
   $("#qFig").innerHTML = q.imageData ? `<img class="qimg" src="${q.imageData}" alt="${esc(q.figureAlt)}">` : (q.figureAlt ? `<div class="alt">🖼 ${esc(q.figureAlt)}</div>` : "");
   const box = $("#qParts"); box.innerHTML = "";
@@ -555,7 +555,7 @@ function renderSummary() {
     let mk = ["⏳", "#eef1f8", "#5b6478"], txt = "채점 중…";
     if (s && s.status === "graded" && s.allCorrect) { mk = ["○", "#e5f6ec", "var(--ok)"]; txt = "맞았어요!"; }
     else if (s && s.status === "pending_review") { mk = ["…", "#fff4d6", "#8a5a00"]; txt = "선생님이 확인하고 있어요"; }
-    else if (s && s.status === "graded") { mk = ["×", "#fde8e8", "var(--bad)"]; txt = st.action === "note" ? "2번 틀렸어요 → 오답노트를 먼저 써요" : st.action === "solve" ? `틀렸어요 → 다시 풀어요 (${st.attempts}/${st.max})` : "기회를 다 썼어요"; }
+    else if (s && s.status === "graded") { mk = ["×", "#fde8e8", "var(--bad)"]; txt = st.action === "note" ? "2번 틀렸어요 → 오답노트를 먼저 써요" : st.action === "solve" ? `틀렸어요 → 다시 풀어요 (${st.attempts}번 틀림)` : "기회를 다 썼어요"; }
     else if (s && s.status === "rejected") { mk = ["!", "#fde8e8", "var(--bad)"]; txt = s.feedback?.[0]?.text || "처리되지 않았어요"; }
     return `<div class="sumrow" data-sub="${id}" data-q="${qid}"><span class="mk" style="background:${mk[1]};color:${mk[2]}">${mk[0]}</span><span class="grow">${esc(qLabel(q))}<div class="st">${esc(txt)}</div></span><span class="st">자세히 ›</span></div>`;
   }).join("");
@@ -859,7 +859,7 @@ function renderResult() {
     const btns = s.allCorrect ? `<button class="go" data-act="next">다음 문제 ▶</button>`
       : (s.status === "pending_review") ? ""
       : (st.action === "solve" && st.attempts < st.max) ? `<button class="go" data-act="retry">다시 풀기 ▶</button>${st.note ? `<button class="go gray" data-act="note">오답노트 써 두기(선택)</button>` : ""}`
-      : (st.action === "note") ? `<button class="go red" data-act="note">오답노트 쓰러 가기 ▶</button><span class="hint" style="align-self:center">2번 틀렸어요. 오답노트를 쓰면 마지막 도전이 열려요.</span>`
+      : (st.action === "note") ? `<button class="go red" data-act="note">오답노트 쓰러 가기 ▶</button><span class="hint" style="align-self:center">2번 틀렸어요. 오답노트를 쓰면 맞힐 때까지 계속 도전할 수 있어요.</span>`
       : (st.attempts >= st.max && !st.solved) ? `<span class="hint">이 문제는 기회를 다 썼어요. 오답노트를 정리해 두면 선생님이 봐 주세요.</span>` : "";
     $("#resBody").innerHTML = `<p class="big">${head}</p>${lines}<div class="actions">${btns}<button class="go gray" data-act="wb">문제 목록</button></div>`;
   }
