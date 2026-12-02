@@ -95,6 +95,7 @@
   .face .bx { width:50px; height:54px; border-radius:12px; background:#fff; box-shadow:inset 0 0 0 2px var(--line); display:flex; align-items:center; justify-content:center; font-size:26px; font-weight:800; }
   .kp { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; } .kp button { width:52px; height:50px; border-radius:12px; background:#eef1f8; font-size:22px; font-weight:800; color:var(--ink); }
   .kp button.wide { width:auto; padding:0 14px; font-size:17px; }
+  .tx.name { width:320px; max-width:100%; font-size:26px; letter-spacing:3px; }
   .kp button.wbtn { background:#fff4d6; color:#8a5a00; font-size:19px; min-width:62px; }
   .face .bx.wd { width:auto; min-width:62px; padding:0 10px; color:#8a5a00; background:#fff8e6; } .face .bx.wd.empty { color:#c2c8d6; }
   .lp svg { width:100%; max-height:62vh; background:#fff; border:1px solid var(--line); border-radius:12px; touch-action:none; user-select:none; -webkit-user-select:none; }
@@ -588,7 +589,7 @@ function partUI(p, ans) {
         b.classList.toggle("on", i < 0); b.textContent = (i < 0 ? mark || "✓ " : "") + o; }; c.appendChild(b); });
     w.appendChild(c);
   } else if (p.inputType === "point_name" || p.inputType === "segment_name") {
-    nameUI(w, p, ans, p.inputType === "point_name" ? 1 : 2, "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ");
+    nameUI(w, p, ans, p.inputType === "point_name" ? 1 : 2);
   } else if (p.inputType === "long_text") {
     const t = document.createElement("textarea"); t.className = "tx"; t.placeholder = "자유롭게 써요"; t.value = ans[p.partId] || ""; t.oninput = () => ans[p.partId] = t.value; w.appendChild(t);
   } else if (p.inputType === "line_draw") {
@@ -599,8 +600,7 @@ function partUI(p, ans) {
     pad.onChange = () => { ans[p.partId] = pad.isEmpty() ? "" : { __strokes: pad.serialize(), w: pad.W, h: pad.H, bg: pad.bg }; saveDraft(); };
     w.appendChild(pad.el);
   } else if (p.inputType === "face_name" || p.inputType === "face_pick_3d") {
-    nameUI(w, p, ans, 4, "ㄱㄴㄷㄹㅁㅂㅅㅇ");
-    const tip = document.createElement("div"); tip.className = "alt"; tip.textContent = "앞에 붙일 말(면·점·선분)을 먼저 고르고, 꼭짓점을 둘레를 따라 차례대로 눌러요."; w.appendChild(tip);
+    nameUI(w, p, ans, 4);
   } else if (p.inputType === "bar_graph") {
     w.appendChild(barGraphUI(p, ans));
   } else if (p.inputType === "spinner_paint") {
@@ -667,23 +667,22 @@ function drawBackground(ctx, bg, w, h) {
   if (bg === "tri") { ctx.fillStyle = "#b9c2d8"; const dy = S * Math.sqrt(3) / 2; for (let r = 0, y = 0; y <= h; r++, y += dy) for (let x = (r % 2) * S / 2; x <= w; x += S) { ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill(); } }
   ctx.restore();
 }
-// 이름 쓰기(면 ㄱㄴㄷㄹ · 점 ㄱ · 선분 ㄱㄴ): 앞에 붙일 말도 학생이 직접 골라야 함
-function nameUI(w, p, ans, n, keys) {
-  const WORDS = ["면", "점", "선분", "각"];
-  const s0 = String(ans[p.partId] || "").trim();
-  let word = WORDS.find(x => s0.startsWith(x)) || "";
-  let letters = s0.slice(word.length).replace(/\s/g, "").slice(0, n);
-  const f = document.createElement("div"); f.className = "face"; f.innerHTML = `<span class='bx wd'></span>` + "<span class='bx'></span>".repeat(n);
-  const draw = () => { const wd = f.querySelector(".wd"); wd.textContent = word || "?"; wd.classList.toggle("empty", !word);
-    [...f.querySelectorAll(".bx:not(.wd)")].forEach((x, i) => x.textContent = letters[i] || "");
-    ans[p.partId] = (word || letters) ? `${word}${word && letters ? " " : ""}${letters}` : ""; };
-  draw();
-  const kw = document.createElement("div"); kw.className = "kp";
-  WORDS.forEach(x => { const b = document.createElement("button"); b.className = "wide wbtn"; b.textContent = x; b.onclick = () => { word = word === x ? "" : x; draw(); }; kw.appendChild(b); });
-  const kp = document.createElement("div"); kp.className = "kp";
-  [...keys].forEach(ch => { const b = document.createElement("button"); b.textContent = ch; b.onclick = () => { if (letters.length < n) { letters += ch; draw(); } }; kp.appendChild(b); });
-  const del = document.createElement("button"); del.className = "wide"; del.textContent = "⌫ 지우기"; del.onclick = () => { if (letters) letters = letters.slice(0, -1); else word = ""; draw(); }; kp.appendChild(del);
-  w.appendChild(f); w.appendChild(kw); w.appendChild(kp);
+// 이름 쓰기(면 ㄱㄴㄷㄹ · 점 ㄱ · 선분 ㄱㄴ): 학생이 한 글자씩 직접 타이핑(앞에 붙일 말도 직접 써야 함)
+const JAMO_SPLIT = { "ㄳ": "ㄱㅅ", "ㄵ": "ㄴㅈ", "ㄶ": "ㄴㅎ", "ㄺ": "ㄹㄱ", "ㄻ": "ㄹㅁ", "ㄼ": "ㄹㅂ", "ㄽ": "ㄹㅅ", "ㄾ": "ㄹㅌ", "ㄿ": "ㄹㅍ", "ㅀ": "ㄹㅎ", "ㅄ": "ㅂㅅ" };
+const splitJamo = (t) => [...String(t)].map(ch => JAMO_SPLIT[ch] || ch).join("");
+function nameUI(w, p, ans, n) {
+  const box = document.createElement("div"); box.className = "numrow";
+  const i = document.createElement("input"); i.className = "tx name"; i.autocomplete = "off"; i.setAttribute("autocapitalize", "off"); i.spellcheck = false;
+  i.placeholder = n === 1 ? "예) 점 ○" : n === 2 ? "예) 선분 ○○" : "예) 면 ○○○○";
+  i.value = ans[p.partId] || "";
+  const sync = () => { ans[p.partId] = splitJamo(i.value).replace(/\s+/g, " ").trim(); };
+  i.addEventListener("input", sync);
+  i.addEventListener("compositionend", sync);
+  i.addEventListener("blur", () => { sync(); i.value = ans[p.partId]; });
+  box.appendChild(i); w.appendChild(box);
+  const tip = document.createElement("div"); tip.className = "alt";
+  tip.textContent = "자음을 한 글자씩 직접 써요. 앞에 알맞은 말(점·선분·면)을 꼭 붙여 써요. 예) 점 ㄱ, 선분 ㄱㄴ, 면 ㄱㄴㄷㄹ";
+  w.appendChild(tip);
 }
 
 // ── 점 잇기 그림판: 점 두 개를 누르면(또는 끌면) 곧은 선이 그려짐 ──────────

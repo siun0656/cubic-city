@@ -630,10 +630,12 @@ const CIRCLED = { "㉠":"ㄱ","㉡":"ㄴ","㉢":"ㄷ","㉣":"ㄹ","㉤":"ㅁ","�
 // 직육면체 꼭짓점 이웃 관계(교재 배치: 윗면 ㄱㄴㄷㄹ, 아랫면 ㅁㅂㅅㅇ, 세로 ㄱ-ㅁ·ㄴ-ㅂ·ㄷ-ㅅ·ㄹ-ㅇ)
 const CUBOID_EDGES = new Set(["ㄱㄴ","ㄴㄷ","ㄷㄹ","ㄹㄱ","ㅁㅂ","ㅂㅅ","ㅅㅇ","ㅇㅁ","ㄱㅁ","ㄴㅂ","ㄷㅅ","ㄹㅇ"]
   .flatMap(e => [e, e[1] + e[0]]));
+// 아이패드 자판에서 ㄱ+ㅅ→ㄳ처럼 겹받침으로 합쳐진 글자를 다시 나눔
+const JAMO_SPLIT = { "ㄳ": "ㄱㅅ", "ㄵ": "ㄴㅈ", "ㄶ": "ㄴㅎ", "ㄺ": "ㄹㄱ", "ㄻ": "ㄹㅁ", "ㄼ": "ㄹㅂ", "ㄽ": "ㄹㅅ", "ㄾ": "ㄹㅌ", "ㄿ": "ㄹㅍ", "ㅀ": "ㄹㅎ", "ㅄ": "ㅂㅅ" };
 function gBase(s) {
   // 전각 → 반각(FF01~FF5E만). NFKC는 한글 호환 자모를 바꿔 버리므로 쓰지 않음
   let t = [...String(s ?? "")].map(ch => { const c = ch.codePointAt(0); return (c >= 0xFF01 && c <= 0xFF5E) ? String.fromCodePoint(c - 0xFEE0) : ch; }).join("");
-  t = [...t].map(ch => CIRCLED[ch] || ch).join("");
+  t = [...t].map(ch => CIRCLED[ch] || JAMO_SPLIT[ch] || ch).join("");
   return t.replace(/\s+/g, "");
 }
 function gNormText(s) { return gBase(s).replace(/(\(이\)라고|이라고|라고|입니다|이다|하다고|하다|합니다|한|하)$/, ""); }
@@ -789,7 +791,7 @@ function gradePart(rule, student, answer, accepted = [], keyId = "") {
       if ([...st].length !== 4) return { verdict: "wrong", reason: "글자 수 오류" };
       if ([...st].sort().join("") !== [...an].sort().join("")) return { verdict: "wrong", reason: "다른 면" };
       if (gIsCycle(st)) return { verdict: "correct", reason: "둘레 순서(시작점·방향 무관)" };
-      return { verdict: "review", reason: "글자는 맞지만 둘레 순서 아님" };
+      return { verdict: "wrong", reason: "글자는 맞지만 둘레 순서 아님", fb: "면의 이름은 꼭짓점을 둘레를 따라 차례대로 읽어야 해요. 한 꼭짓점에서 시작해 모서리를 따라 한 바퀴 돌며 써 봐요." };
     }
     case "point_name": {
       const c = [answer, ...accepted].map(a => gStrip(a, "점"));
